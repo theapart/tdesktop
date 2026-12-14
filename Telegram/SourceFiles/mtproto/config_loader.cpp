@@ -116,14 +116,10 @@ void ConfigLoader::enumerate() {
 }
 
 void ConfigLoader::refreshSpecialLoader() {
-	if (_proxyEnabled || _instance->isKeysDestroyer()) {
-		_specialLoader.reset();
-		return;
-	}
-	if (!_specialLoader
-		|| (!_specialEnumRequest && _specialEndpoints.empty())) {
-		createSpecialLoader();
-	}
+	// iggygram: never ask DNS-over-HTTPS and Firebase for Telegram's
+	// fallback config: useless for this server, and it tells them that
+	// the client runs.
+	_specialLoader.reset();
 }
 
 void ConfigLoader::setPhone(const QString &phone) {

@@ -556,18 +556,8 @@ void Instance::Private::badConfigurationError(const ProxyData &proxy) {
 }
 
 void Instance::Private::syncHttpUnixtime() {
-	// Only a fake-TLS MTProto proxy needs this request going around it.
-	if (base::unixtime::http_valid()
-		|| _httpUnixtimeLoader
-		|| (_proxySettings.isEnabled()
-			&& _proxySettings.selected().type != ProxyData::Type::Mtproto)) {
-		return;
-	}
-	_httpUnixtimeLoader = std::make_unique<SpecialConfigRequest>([=] {
-		InvokeQueued(_instance, [=] {
-			_httpUnixtimeLoader = nullptr;
-		});
-	}, isTestMode(), configValues().txtDomainString);
+	// iggygram: no exact time from Telegram's fallback services either:
+	// the time comes from the server, as usual.
 }
 
 void Instance::Private::restartedByTimeout(ShiftedDcId shiftedDcId) {

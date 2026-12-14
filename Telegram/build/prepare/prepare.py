@@ -61,6 +61,7 @@ usedPrefix = os.path.realpath(os.path.join(libsDir, 'local'))
 
 optionsList = [
     'skip-release',
+    'skip-debug',
     'build-stackwalk',
     'qt-asserts',
 ]
@@ -295,32 +296,36 @@ def filterByPlatform(commands):
     result = ''
     dependencies = []
     version = '0'
+    platformSkip = False
     skip = False
     for command in commands:
         m = re.match(r'(!?)([a-z0-9_]+):', command)
         if m and m.group(2) != 'depends' and m.group(2) != 'version':
             scopes = m.group(2).split('_')
-            inscope = 'common' in scopes
-            if win and 'win' in scopes:
-                inscope = True
-            if win32 and 'win32' in scopes:
-                inscope = True
-            if win64 and 'win64' in scopes:
-                inscope = True
-            if winarm and 'winarm' in scopes:
-                inscope = True
-            if mac and 'mac' in scopes:
-                inscope = True
-            # if linux and 'linux' in scopes:
-            #     inscope = True
-            if 'release' in scopes:
-                if 'skip-release' in options:
-                    inscope = False
-                elif len(scopes) == 1:
-                    continue
-            if 'asserts' in scopes:
-                inscope = inscope and 'qt-asserts' in options
-            skip = inscope if m.group(1) == '!' else not inscope
+            platformScopes = [s for s in scopes if s not in ('debug', 'release', 'asserts')]
+            if platformScopes:
+                inscope = 'common' in platformScopes
+                if win and 'win' in platformScopes:
+                    inscope = True
+                if win32 and 'win32' in platformScopes:
+                    inscope = True
+                if win64 and 'win64' in platformScopes:
+                    inscope = True
+                if winarm and 'winarm' in platformScopes:
+                    inscope = True
+                if mac and 'mac' in platformScopes:
+                    inscope = True
+                # if linux and 'linux' in platformScopes:
+                #     inscope = True
+                platformSkip = inscope if m.group(1) == '!' else not inscope
+            inscope = not platformSkip
+            if 'release' in scopes and 'skip-release' in options:
+                inscope = False
+            if 'debug' in scopes and 'skip-debug' in options:
+                inscope = False
+            if 'asserts' in scopes and 'qt-asserts' not in options:
+                inscope = False
+            skip = not inscope
         elif not skip and not re.match(r'\s*#', command):
             if m and m.group(2) == 'version':
                 version = version + '.' + command[len(m.group(0)):].strip()
@@ -621,9 +626,9 @@ win:
     SET "ToolsetProp="
 winarm:
     SET "ToolsetProp=/property:PlatformToolset=v145"
-win:
+win_debug:
     msbuild -m LzmaLib.sln /property:Configuration=Debug /property:Platform="$X8664" %ToolsetProp%
-release:
+win_release:
     msbuild -m LzmaLib.sln /property:Configuration=Release /property:Platform="$X8664" %ToolsetProp%
 """)
 
@@ -658,6 +663,7 @@ win:
         -DZLIB_BUILD_MINIZIP=ON ^
         -DZLIB_MINIZIP_BUILD_SHARED=OFF ^
         -DZLIB_MINIZIP_BUILD_TESTING=OFF
+debug:
     cmake --build . --config Debug
 release:
     cmake --build . --config Release
@@ -691,6 +697,7 @@ win:
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ^
         -DWITH_JPEG8=ON ^
         -DPNG_SUPPORTED=OFF
+debug:
     cmake --build . --config Debug
 release:
     cmake --build . --config Release
@@ -723,19 +730,19 @@ mac:
 stage('openssl3', """
     git clone -b openssl-3.5.10 https://github.com/openssl/openssl openssl3
     cd openssl3
-win32:
+win32_debug:
     perl Configure no-shared no-tests debug-VC-WIN32 /FS
-win64:
+win64_debug:
     perl Configure no-shared no-tests debug-VC-WIN64A /FS
-winarm:
+winarm_debug:
     perl Configure no-shared no-tests debug-VC-WIN64-ARM /FS
-win:
+win_debug:
     jom -j%NUMBER_OF_PROCESSORS% build_libs
     mkdir out.dbg
     move libcrypto.lib out.dbg
     move libssl.lib out.dbg
     move ossl_static.pdb out.dbg
-release:
+win_debug_release:
     move out.dbg\\ossl_static.pdb out.dbg\\ossl_static
     jom clean
     move out.dbg\\ossl_static out.dbg\\ossl_static.pdb
@@ -797,7 +804,9 @@ winarm:
         -DOPUS_PRESUME_NEON=ON ^
 win:
         -DOPUS_DRED=ON
+debug:
     cmake --build out --config Debug
+release:
     cmake --build out --config Release
     cmake --install out --config Release
 mac:
@@ -818,6 +827,7 @@ stage('rnnoise', """
     cd out
 win:
     cmake .. -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>"
+debug:
     cmake --build . --config Debug
 release:
     cmake --build . --config Release
@@ -900,6 +910,7 @@ win:
 
 depends:python/Scripts/activate.bat
     %THIRDPARTY_DIR%\\python\\Scripts\\activate.bat
+debug:
     meson setup --cross-file %FILE% --prefix %LIBS_DIR%/local --default-library=static --buildtype=debug -Denable_tools=false -Denable_tests=false %DAV1D_ASM_DISABLE% -Db_vscrt=mtd builddir-debug
     meson compile -C builddir-debug
     meson install -C builddir-debug
@@ -960,6 +971,7 @@ win:
 
 depends:python/Scripts/activate.bat
     %THIRDPARTY_DIR%\\python\\Scripts\\activate.bat
+debug:
     meson setup --cross-file %FILE% --prefix %LIBS_DIR%/local --default-library=static --buildtype=debug -Db_vscrt=mtd builddir-debug
     meson compile -C builddir-debug
     meson install -C builddir-debug
@@ -1005,6 +1017,7 @@ win:
         -DAVIF_ENABLE_WERROR=OFF ^
         -DAVIF_CODEC_DAV1D=SYSTEM ^
         -DAVIF_LIBYUV=OFF
+debug:
     cmake --build . --config Debug
     cmake --install . --config Debug
 release:
@@ -1027,8 +1040,9 @@ depends:patches/libwebp.patch
     git clone -b v1.6.0 https://github.com/webmproject/libwebp.git
     cd libwebp
     git apply ../patches/libwebp.patch
-win:
+win_debug:
     nmake /f Makefile.vc CFG=debug-static OBJDIR=out RTLIBCFG=static all
+win_release:
     nmake /f Makefile.vc CFG=release-static OBJDIR=out RTLIBCFG=static all
     copy out\\release-static\\$X8664\\lib\\libwebp.lib out\\release-static\\$X8664\\lib\\webp.lib
     copy out\\release-static\\$X8664\\lib\\libwebpdemux.lib out\\release-static\\$X8664\\lib\\webpdemux.lib
@@ -1099,6 +1113,7 @@ win:
         -DCMAKE_C_FLAGS="/DJXL_STATIC_DEFINE /DJXL_THREADS_STATIC_DEFINE /DJXL_CMS_STATIC_DEFINE" ^
         -DCMAKE_CXX_FLAGS="/DJXL_STATIC_DEFINE /DJXL_THREADS_STATIC_DEFINE /DJXL_CMS_STATIC_DEFINE" ^
         %cmake_defines%
+debug:
     cmake --build . --config Debug
     cmake --install . --config Debug
 release:
@@ -1182,10 +1197,13 @@ stage('liblcms2', """
 win:
 depends:python/Scripts/activate.bat
     %THIRDPARTY_DIR%\\python\\Scripts\\activate.bat
+debug:
     meson setup --default-library=static --buildtype=debug -Db_vscrt=mtd out/Debug
     meson compile -C out/Debug
+release:
     meson setup --default-library=static --buildtype=release -Db_vscrt=mt out/Release
     meson compile -C out/Release
+win:
     deactivate
 mac:
     buildOneArch() {
@@ -1428,6 +1446,7 @@ win:
         -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=TRUE ^
         -DCMAKE_DISABLE_FIND_PACKAGE_PNG=TRUE ^
         -DWITH_EXAMPLES=OFF
+debug:
     cmake --build . --config Debug
     cmake --install . --config Debug
 release:
@@ -1473,6 +1492,7 @@ win:
         -D ALSOFT_UTILS=OFF ^
         -D ALSOFT_EXAMPLES=OFF ^
         -D ALSOFT_TESTS=OFF
+debug:
     cmake --build build --config Debug
 release:
     cmake --build build --config RelWithDebInfo
@@ -1554,6 +1574,7 @@ depends:python/Scripts/activate.bat
     cd src\\client\\windows
     gyp --no-circular-check breakpad_client.gyp --format=ninja
     cd ..\\..
+debug:
     ninja -C out/Debug%FolderPostfix% common crash_generation_client exception_handler
 release:
     ninja -C out/Release%FolderPostfix% common crash_generation_client exception_handler
@@ -1648,6 +1669,7 @@ win32_win64:
     cmake -B out ^
         -DTG_ANGLE_SPECIAL_TARGET=%SPECIAL_TARGET% ^
         -DTG_ANGLE_ZLIB_INCLUDE_PATH=%LIBS_DIR%/zlib
+debug:
     cmake --build out --config Debug
 release:
     cmake --build out --config Release
@@ -1739,10 +1761,14 @@ win:
     )
     cd ..
 
+win_debug:
     SET CONFIGURATIONS=-debug
-    SET ASSERTS=
-release:
+win_release:
+    SET CONFIGURATIONS=-release
+win_debug_release:
     SET CONFIGURATIONS=-debug-and-release
+win:
+    SET ASSERTS=
 win_asserts:
     SET ASSERTS=-force-asserts
 win:
@@ -1754,7 +1780,7 @@ win:
     configure -prefix "%LIBS_DIR%\\Qt-%QT%" ^
         %CONFIGURATIONS% ^
         %ASSERTS% ^
-        -force-debug-info ^
+        # iggygram: no -force-debug-info: release PDBs waste CI disk and time.
         -opensource ^
         -confirm-license ^
         -static ^
@@ -1781,11 +1807,15 @@ win32_win64:
 win:
         -D JPEG_FOUND=1 ^
         -D JPEG_INCLUDE_DIR="%MOZJPEG_DIR%" ^
+win_debug:
         -D JPEG_LIBRARY_DEBUG="%MOZJPEG_DIR%\\Debug\\jpeg-static.lib" ^
+win:
         -D JPEG_LIBRARY_RELEASE="%MOZJPEG_DIR%\\Release\\jpeg-static.lib" ^
         -D ZLIB_FOUND=1 ^
         -D ZLIB_INCLUDE_DIR="%ZLIB_LIBS_DIR%" ^
+win_debug:
         -D ZLIB_LIBRARY_DEBUG="%ZLIB_LIBS_DIR%\\Debug\\libzsd.lib" ^
+win:
         -D ZLIB_LIBRARY_RELEASE="%ZLIB_LIBS_DIR%\\Release\\libzs.lib" ^
         -D WebP_INCLUDE_DIR="%WEBP_DIR%\\src" ^
         -D WebP_demux_INCLUDE_DIR="%WEBP_DIR%\\src" ^
@@ -1797,10 +1827,14 @@ win:
         -D LCMS2_INCLUDE_DIR="%LCMS2_DIR%\\include" ^
         -D LCMS2_LIBRARIES="%LCMS2_DIR%\\out\\Release\\src\\liblcms2.a"
 
+win_debug:
     cmake --build . --config Debug
     cmake --install . --config Debug
+    cmake --build . --config Debug --target clean
+win_release:
     cmake --build .
     cmake --install .
+    cmake --build . --target clean
 """)
 
 stage('tg_owt', """
@@ -1828,6 +1862,7 @@ win:
         -DTG_OWT_OPENH264_INCLUDE_PATH=$OPENH264_PATH \
         -DTG_OWT_FFMPEG_INCLUDE_PATH=$FFMPEG_PATH \
         -DTG_OWT_DAV1D_INCLUDE_PATH=$DAV1D_PATH
+debug:
     cmake --build out --config Debug
 release:
     cmake --build out --config Release
@@ -1920,6 +1955,7 @@ win:
     %THIRDPARTY_DIR%\\msys64\\usr\\bin\\sed -i "s/STREQUAL/MATCHES/" td/generate/CMakeLists.txt
     mkdir out
     cd out
+debug:
     mkdir Debug
     cd Debug
     cmake ^
@@ -1940,8 +1976,8 @@ win:
         -DTD_E2E_ONLY=ON ^
         ../..
     cmake --build . --config Debug
-release:
     cd ..
+release:
     mkdir Release
     cd Release
     cmake ^

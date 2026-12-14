@@ -1,0 +1,226 @@
+# Builds tdesktop (Iggygram) for the iggygram server: Windows x64, Release.
+#
+# Lives in a fork of telegramdesktop/tdesktop, branch `iggygram` (tag
+# v7.5.3, layer 237, with docs/tdesktop.patch applied), as
+# .github/workflows/iggygram-win.yml. Derived from v7.5.3 .github/workflows/win.yml;
+# see docs/CLIENTS.md.
+#
+# Repository secrets:
+#   IGGYGRAM_DC_IP, IGGYGRAM_DC_PORT  the address clients connect to.
+#
+# First run builds and caches Release-only libraries (skip-debug in prepare.py).
+# Whatever got built is cached even if a run fails or times out, and the next
+# run resumes where it left off. Subsequent runs skip all libraries and build
+# only Iggygram.exe (~15-25 min).
+
+name: iggygram Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      only_libraries:
+        description: 'Только собрать и закэшировать библиотеки (без Iggygram.exe)'
+        type: boolean
+        default: false
+
+jobs:
+  windows:
+    name: Windows x64 (Release)
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    env:
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Free disk space.
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories.
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name.
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Server address.
+        shell: bash
+        env:
+          DC_IP: ${{ secrets.IGGYGRAM_DC_IP }}
+          DC_PORT: ${{ secrets.IGGYGRAM_DC_PORT }}
+        run: |
+          if [ -z "$DC_IP" ] || [ -z "$DC_PORT" ]; then
+            echo "Set the repository secrets IGGYGRAM_DC_IP and IGGYGRAM_DC_PORT." >&2
+            exit 1
+          fi
+          FILE="$TBUILD/$REPO_NAME/Telegram/SourceFiles/mtproto/mtproto_dc_options.cpp"
+          sed -i "s/IGGYGRAM_DC_IP/$DC_IP/; s/IGGYGRAM_DC_PORT/$DC_PORT/g" "$FILE"
+          if grep -q IGGYGRAM_DC "$FILE"; then
+            echo "The address was not put in." >&2
+            exit 1
+          fi
+
+      - name: First set up.
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "release-only" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          git config --global user.email "iggygram@users.noreply.github.com"
+          git config --global user.name "iggygram"
+
+      - uses: Eden-CI/msvc-dev-cmd@master
+        name: Native Tools Command Prompt.
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: NuGet sources.
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore ThirdParty.
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-iggygram-third-party-${{ env.CACHE_KEY }}
+          restore-keys: |
+            ${{ runner.OS }}-iggygram-third-party-${{ env.CACHE_KEY }}-
+            ${{ runner.OS }}-iggygram-third-party-
+
+      - name: Restore libraries.
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-iggygram-libs-${{ env.CACHE_KEY }}
+          restore-keys: |
+            ${{ runner.OS }}-iggygram-libs-${{ env.CACHE_KEY }}-
+            ${{ runner.OS }}-iggygram-libs-
+
+      - name: Restore Qt.
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-iggygram-qt-${{ env.CACHE_KEY }}
+          restore-keys: |
+            ${{ runner.OS }}-iggygram-qt-${{ env.CACHE_KEY }}-
+            ${{ runner.OS }}-iggygram-qt-
+
+      # Release-only libraries (our skip-debug option in prepare.py skips all Debug builds).
+      - name: Libraries (Release-only).
+        id: libraries
+        timeout-minutes: 330
+        run: |
+          set CARGO_INCREMENTAL=0
+          set SKIP_DUMPSYMS=1
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent
+
+      - name: Save ThirdParty.
+        if: ${{ always() && steps.libraries.outcome != 'skipped' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-iggygram-third-party-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save libraries.
+        if: ${{ always() && steps.libraries.outcome != 'skipped' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-iggygram-libs-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Qt.
+        if: ${{ always() && steps.libraries.outcome != 'skipped' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-iggygram-qt-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Disk left.
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | ForEach-Object { "{0}: {1:N1} GB free" -f $_.Name, ($_.Free / 1GB) }
+
+      - name: Free up some disk space.
+        if: ${{ !inputs.only_libraries }}
+        shell: bash
+        run: bash "$TBUILD/$REPO_NAME/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
+
+      # Release build via Ninja Multi-Config without PDBs (/DEBUG:NONE) for speed.
+      - name: Iggygram Desktop build (Release).
+        if: ${{ !inputs.only_libraries }}
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+
+          call configure.bat ^
+          -G "Ninja Multi-Config" ^
+          -D TDESKTOP_API_TEST=ON ^
+          -D CMAKE_CONFIGURATION_TYPES=Release ^
+          -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
+          -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+
+          cmake --build ..\out --config Release --parallel
+
+      - name: Move artifact.
+        if: ${{ !inputs.only_libraries }}
+        run: |
+          mkdir artifact
+          move %TBUILD%\%REPO_NAME%\out\Release\Telegram.exe artifact\Iggygram.exe
+          dir artifact
+
+      - uses: actions/upload-artifact@v7
+        name: Upload artifact.
+        if: ${{ !inputs.only_libraries }}
+        with:
+          name: iggygram-windows-x64
+          path: artifact\
+          retention-days: 14

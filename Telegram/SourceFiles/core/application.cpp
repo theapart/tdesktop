@@ -496,10 +496,8 @@ void Application::run() {
 }
 
 void Application::autoRegisterUrlScheme() {
-	if (!OptionSkipUrlSchemeRegister.value()
-		&& Test::AllowAutomaticUrlRegistration()) {
-		InvokeQueued(this, [] { RegisterUrlScheme(); });
-	}
+	// iggygram: tg:// links belong to the real Telegram Desktop installed
+	// next to this client; never take them over.
 }
 
 void Application::showAccount(not_null<Main::Account*> account) {
